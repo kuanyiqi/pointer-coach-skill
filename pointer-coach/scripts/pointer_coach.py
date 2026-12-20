@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-小鼠标 PointerCoach · v0.1 原型
+小鼠标 PointerCoach · v0.2 原型
 一个“站在你旁边指路的 AI 教练”：全屏透明覆盖层 + 虚拟光标 + 标注卡 + 语音
-+ 录制剧本 + 教练模式（手把手 → 只提醒 → 考核）。
++ 录制剧本 + 教练模式（手把手 → 只提醒 → 考核）+ ✍「输入需求 → AI 写剧本 → 立即带练」。
 
 运行：  python pointer_coach.py                      （打开主菜单）
         python pointer_coach.py run 某剧本.json      （直接开始带练）
@@ -41,8 +41,8 @@ from PySide6.QtCore import Qt, QTimer, QPointF, QRect
 from PySide6.QtGui import (QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap,
                            QPolygonF)
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPushButton, QVBoxLayout,
-                               QWidget)
+                               QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
+                               QVBoxLayout, QWidget)
 
 import render as R
 
@@ -108,6 +108,115 @@ def load_script(path):
 def load_progress():
     d = load_json(PROGRESS_FILE, {})
     return d if isinstance(d, dict) else {}
+
+
+# ----------------------------------------------------------------------------
+# 「输入需求 → AI 写剧本」：提示词拼装 / 抠 JSON / 保存
+# ----------------------------------------------------------------------------
+PROMPT_TEMPLATE = """你是一位耐心、严格的软件操作教练。请把下面这个任务整理成「小鼠标 PointerCoach」带练剧本 JSON。
+
+软件 / 主题：{software}
+我想做什么：{need}
+{extra}
+只输出 JSON，不要任何解释，格式如下：
+{{
+  "title": "软件名 · 这次练什么（一句话）",
+  "software": "软件名与版本（不确定写软件名）",
+  "description": "一句话说明 + 坐标为估计，建议录制校正",
+  "steps": [
+    {{
+      "title": "步骤标题（≤12字，动词开头）",
+      "action": "具体怎么操作：点哪里 / 输入什么 / 快捷键（≤30字）",
+      "why": "为什么这样做、不做会怎样（≤25字）",
+      "en": "这一步对应的英文菜单名/术语（没有就留空）",
+      "command": "命令名或快捷键（没有就留空）",
+      "rx": 0.0,
+      "ry": 0.0
+    }}
+  ]
+}}
+
+要求：
+1. 按真实操作顺序，一步只做一件事，太长的步骤拆开；
+2. rx / ry 是 0~1 的屏幕相对位置估计（左=0、右=1；上=0、下=1），看不出就给 0.5；
+3. 不确定的地方在 action 末尾加「（待核对）」，不要编造菜单名；
+4. 只输出 JSON。
+"""
+
+
+def build_prompt(software, need, material=""):
+    extra = ""
+    if material:
+        extra = "\n补充材料（视频字幕 / 口播稿 / 笔记）：\n" + material + "\n"
+    return PROMPT_TEMPLATE.format(software=software or "（未填）", need=need or "（未填）", extra=extra)
+
+
+def extract_script_json(text):
+    """从 AI 回复里抠出剧本 JSON 并做基本校验，返回 dict；失败抛 ValueError。"""
+    t = (text or "").strip()
+    if not t:
+        raise ValueError("内容为空：先把 AI 返回的 JSON 粘贴进来")
+    m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
+    if m:
+        t = m.group(1).strip()
+    i = t.find("{")
+    if i < 0:
+        raise ValueError("没有找到 JSON 对象（要 { 开头、} 结尾）")
+    dec = json.JSONDecoder()
+    data, last_err, pos = None, None, i
+    while pos >= 0:  # 从每个 { 起尝试解析，取第一个带 steps 的对象（容忍前后废话/花括号）
+        try:
+            obj, _end = dec.raw_decode(t[pos:])
+            if isinstance(obj, dict) and "steps" in obj:
+                data = obj
+                break
+        except Exception as e:
+            last_err = e
+        pos = t.find("{", pos + 1)
+    if data is None:
+        raise ValueError("JSON 解析失败：%s" % (last_err or "没找到含 steps 的对象"))
+    if not isinstance(data, dict):
+        raise ValueError("顶层必须是 JSON 对象 {…}")
+    steps = data.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("steps 是空的：至少要有一条步骤")
+    clean = []
+    for k, s in enumerate(steps, 1):
+        if not isinstance(s, dict):
+            continue
+        action = str(s.get("action") or "").strip()
+        if not action:
+            continue
+        step = {"title": str(s.get("title") or "").strip() or ("步骤 %d" % k), "action": action}
+        for key in ("why", "en", "command", "voice"):
+            if s.get(key):
+                step[key] = str(s[key]).strip()
+        for key in ("rx", "ry", "x", "y"):
+            if isinstance(s.get(key), (int, float)):
+                step[key] = s[key]
+        if not any(k in step for k in ("rx", "ry", "x", "y")):
+            step["rx"], step["ry"] = 0.5, 0.5
+        if isinstance(s.get("check"), dict):
+            step["check"] = s["check"]
+        clean.append(step)
+    if not clean:
+        raise ValueError("没有一条有效步骤（每条至少要 title + action）")
+    data["steps"] = clean
+    return data
+
+
+def save_new_script(data):
+    """把剧本写进 SCRIPTS_DIR，返回文件绝对路径（自动避开重名）。"""
+    title = str(data.get("title") or "AI 剧本")
+    safe = re.sub(r'[\\/:*?"<>|\s]+', "_", title).strip("_")[:40] or "AI剧本"
+    fn = safe + ".json"
+    i = 2
+    while os.path.exists(os.path.join(SCRIPTS_DIR, fn)):
+        fn = "%s_%d.json" % (safe, i)
+        i += 1
+    path = os.path.join(SCRIPTS_DIR, fn)
+    save_json(path, data)
+    return path
 
 
 def resolve_target(step, sw, sh):
@@ -240,6 +349,128 @@ class AskRecordDialog(QDialog):
 
 
 # ----------------------------------------------------------------------------
+# 对话框：输入需求 → AI 写剧本 → 保存并带练
+# ----------------------------------------------------------------------------
+class PromptDialog(QDialog):
+    def __init__(self):
+        super().__init__(None)
+        self.saved_path = None
+        self.setWindowTitle("小鼠标 · 输入需求，AI 写剧本")
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setModal(True)
+        self.setFixedWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 16)
+        lay.setSpacing(5)
+
+        t = QLabel("告诉小鼠标：你想练什么操作？")
+        t.setObjectName("h1s")
+        lay.addWidget(t)
+        s = QLabel("① 填需求 → ② 复制提示词粘贴给豆包/DeepSeek 等 → ③ 把它返回的 JSON 粘回下面 → ④ 保存并开始带练")
+        s.setObjectName("hint")
+        s.setWordWrap(True)
+        s.setFixedWidth(512)
+        lay.addWidget(s)
+        lay.addSpacing(4)
+
+        l1 = QLabel("软件 / 主题（如：UG NX 12 · 草图）")
+        l1.setObjectName("hint")
+        lay.addWidget(l1)
+        self.e_sw = QLineEdit()
+        lay.addWidget(self.e_sw)
+
+        l2 = QLabel("我想做什么（一句话说清目标）")
+        l2.setObjectName("hint")
+        lay.addWidget(l2)
+        self.e_need = QLineEdit()
+        self.e_need.setPlaceholderText("例：画一个 60×40、四角圆角 R5 的矩形，再拉伸 10mm")
+        lay.addWidget(self.e_need)
+
+        l3 = QLabel("补充材料（可空：视频字幕 / 口播稿 / 你的笔记）")
+        l3.setObjectName("hint")
+        lay.addWidget(l3)
+        self.e_mat = QPlainTextEdit()
+        self.e_mat.setFixedHeight(58)
+        self.e_mat.setPlaceholderText("直接粘贴字幕或笔记…")
+        lay.addWidget(self.e_mat)
+        lay.addSpacing(2)
+
+        rowc = QHBoxLayout()
+        self.b_copy = QPushButton("① 复制提示词给 AI")
+        self.b_copy.setAutoDefault(False)
+        self.b_copy.setCursor(Qt.PointingHandCursor)
+        self.b_copy.clicked.connect(self.copy_prompt)
+        self.lb_copy = QLabel("")
+        self.lb_copy.setObjectName("small")
+        rowc.addWidget(self.b_copy)
+        rowc.addWidget(self.lb_copy, 1)
+        lay.addLayout(rowc)
+        lay.addSpacing(4)
+
+        l4 = QLabel("把 AI 返回的 JSON 粘贴到这里（带 ```json 代码块也行）")
+        l4.setObjectName("hint")
+        lay.addWidget(l4)
+        self.e_json = QPlainTextEdit()
+        self.e_json.setFixedHeight(112)
+        self.e_json.setPlaceholderText('{"title": "...", "steps": [ ... ]}')
+        lay.addWidget(self.e_json)
+        self.lb_err = QLabel("")
+        self.lb_err.setObjectName("small")
+        self.lb_err.setWordWrap(True)
+        self.lb_err.setFixedWidth(512)
+        lay.addWidget(self.lb_err)
+        lay.addSpacing(8)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        b_cancel = QPushButton("取消 (Esc)")
+        b_cancel.setAutoDefault(False)
+        b_cancel.clicked.connect(self.reject)
+        b_ok = QPushButton("② 保存剧本并开始带练")
+        b_ok.setObjectName("primary")
+        b_ok.setAutoDefault(False)
+        b_ok.clicked.connect(self._ok)
+        row.addWidget(b_cancel)
+        row.addWidget(b_ok)
+        lay.addLayout(row)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        QTimer.singleShot(0, lambda: force_foreground(self))
+        self.e_sw.setFocus()
+
+    def _prompt(self):
+        return build_prompt(self.e_sw.text().strip(), self.e_need.text().strip(),
+                            self.e_mat.toPlainText().strip())
+
+    def copy_prompt(self):
+        if not self.e_need.text().strip():
+            self.lb_err.setText("⚠ 先写一句「我想做什么」。")
+            self.e_need.setFocus()
+            return
+        QApplication.clipboard().setText(self._prompt())
+        self.lb_copy.setText("✅ 已复制，去粘贴给 AI，再把 JSON 粘回下面")
+        self.lb_err.setText("")
+        self.e_json.setFocus()
+
+    def _ok(self):
+        try:
+            data = extract_script_json(self.e_json.toPlainText())
+        except Exception as e:
+            self.lb_err.setText("⚠ " + str(e))
+            self.e_json.setFocus()
+            return
+        sw = self.e_sw.text().strip()
+        need = self.e_need.text().strip()
+        if not data.get("title"):
+            data["title"] = ((sw + " · ") if sw else "") + (need[:16] or "AI 剧本")
+        if not data.get("software") and sw:
+            data["software"] = sw
+        self.saved_path = save_new_script(data)
+        self.accept()
+
+
+# ----------------------------------------------------------------------------
 # 对话框：录制单步
 # ----------------------------------------------------------------------------
 class StepDialog(QDialog):
@@ -334,10 +565,10 @@ class Launcher(QWidget):
         h1 = QLabel("小鼠标 PointerCoach")
         h1.setObjectName("h1")
         lay.addWidget(h1)
-        sub = QLabel("站在你旁边、会看会诊、会慢慢放手的 AI 教练  ·  v0.1 原型")
+        sub = QLabel("站在你旁边、会看会诊、会慢慢放手的 AI 教练  ·  v0.2")
         sub.setObjectName("sub")
         lay.addWidget(sub)
-        step = QLabel("① 选一个剧本   →   ② 点「开始带练」   →   ③ 跟着光标按 F8 一步步做")
+        step = QLabel("① 选剧本（或 ✍ 输入需求让 AI 写）   →   ② 点「开始带练」   →   ③ 跟着光标按 F8 一步步做")
         step.setObjectName("hint")
         step.setWordWrap(True)
         step.setFixedWidth(432)
@@ -365,6 +596,12 @@ class Launcher(QWidget):
         row1.addWidget(self.b_start, 1)
         row1.addWidget(self.b_rec, 1)
         lay.addLayout(row1)
+
+        self.b_ai = QPushButton("✍ 输入需求 · 让 AI 写剧本")
+        self.b_ai.setCursor(Qt.PointingHandCursor)
+        self.b_ai.clicked.connect(self.start_prompt)
+        lay.addWidget(self.b_ai)
+        lay.addSpacing(2)
 
         row2 = QHBoxLayout()
         b_open = QPushButton("打开剧本文件夹")
@@ -437,6 +674,9 @@ class Launcher(QWidget):
 
     def start_record(self):
         self.ctrl.start_record()
+
+    def start_prompt(self):
+        self.ctrl.start_prompt()
 
     def closeEvent(self, ev):
         if self.ctrl.overlay is None:
@@ -1001,6 +1241,15 @@ class Controller:
         self.launcher.hide()
         self._open(None, True, info)
 
+    def start_prompt(self):
+        if self.overlay is not None:
+            return
+        dlg = PromptDialog()
+        if dlg.exec() != QDialog.Accepted or not dlg.saved_path:
+            return
+        self.launcher.set_status("已保存 AI 剧本：%s" % os.path.basename(dlg.saved_path))
+        self.start_path(dlg.saved_path)
+
     def _open(self, path, record, info):
         try:
             self.overlay = Overlay(self, path, record=record, info=info)
@@ -1058,6 +1307,9 @@ QPushButton#link:hover { color: #F8FAFC; }
 QLineEdit { background-color: #0F172A; border: 1px solid #334155; border-radius: 6px;
             padding: 7px 9px; font-size: 14px; color: #F8FAFC; selection-background-color: #155E75; }
 QLineEdit:focus { border: 1px solid #22D3EE; }
+QPlainTextEdit { background-color: #0F172A; border: 1px solid #334155; border-radius: 6px;
+                 padding: 6px 8px; font-size: 13px; color: #F8FAFC; selection-background-color: #155E75; }
+QPlainTextEdit:focus { border: 1px solid #22D3EE; }
 """
 
 
