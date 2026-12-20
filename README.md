@@ -37,6 +37,7 @@ python -m pip install PySide6-Essentials pillow -i https://pypi.tuna.tsinghua.ed
 
 - **直接带练**：`python pointer_coach.py run scripts\demo_ug_sketch.json`
 - **主菜单**：双击 `启动小鼠标.bat` → 选剧本 → ▶ 开始带练
+- **✍ 输入需求让 AI 写剧本（v0.2）**：主菜单点「✍ 输入需求 · 让 AI 写剧本」→ 填软件+需求 → 复制提示词给豆包/DeepSeek → 粘回它返回的 JSON → 自动保存并开始带练（不需要 API key）
 - **录新剧本**：`python pointer_coach.py record "剧本名" "软件名"`，鼠标指到要点按 **F6** 记一步，**F12** 保存
 - **让 AI 生成剧本**：把视频字幕/笔记交给 Agent，按 `references/video-to-script-prompt.md` 输出 JSON，放进 `scripts/` 即可
 
