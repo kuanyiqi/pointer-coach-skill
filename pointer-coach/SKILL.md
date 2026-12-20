@@ -25,6 +25,8 @@ description: "小鼠标 PointerCoach：把教学视频字幕、口播稿、步�
 
 ### 1) 生成 / 改写剧本（视频或笔记 → 剧本 JSON）
 
+> 程序主菜单还内置了 **「✍ 输入需求 · 让 AI 写剧本」**（v0.2）：填「软件/主题 + 我想做什么 + 可选字幕」→ ① 复制提示词给豆包/DeepSeek 等聊天的 AI → ② 把返回的 JSON 粘回 → 自动保存到 `scripts/` 并立刻开始带练（不依赖 API key）。
+
 1. 读 `references/script-format.md` 掌握全部字段与约束。
 2. 用 `references/video-to-script-prompt.md` 里的提示词模板，把用户给的字幕 / 口播稿 / 笔记 / 口述整理成 JSON：
    - 只保留"屏幕上看得见的动作"，闲聊广告全删；一步只做一件事、按真实顺序；
