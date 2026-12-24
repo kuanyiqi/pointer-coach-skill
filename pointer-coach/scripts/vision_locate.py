@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-小鼠标 PointerCoach · 视觉定位模块 v0.3（M2 里程碑「自动找坐标」）
-================================================================
+小鼠标 PointerCoach · 视觉定位模块 v0.3.1（M2 里程碑「自动找坐标」）
+==================================================================
 把「找按钮坐标」这件事从手动 F6 变成自动：
   - ocr()         用 Windows 自带 OCR（本地离线、免费）识别全屏文字，返回文字+像素框
   - find_text()   按文字找目标（菜单名/按钮名），支持精确/包含/单词集合匹配，给分数排序
-  - match_template() 用 OpenCV 模板匹配找图标按钮（给一张按钮小图即可）
+  - match_template() 纯 numpy 模板匹配找图标按钮（给一张按钮小图即可，无需 OpenCV）
   - capture()     PIL 全屏截图（物理像素）
   - to_rx_ry()    像素 → 0~1 相对坐标（换分辨率也能用）
 
 依赖（可选，缺哪块哪块功能降级，不影响主程序运行）：
-  pillow + winocr（Windows 10/11 自带 OCR） + opencv-python + numpy
+  pillow + numpy + winocr（Windows 10/11 自带 OCR）
+v0.3.1：模板匹配改为纯 numpy 实现，去掉 opencv 依赖，exe 包体 -130MB。
 """
 import os
 import re
@@ -25,13 +26,11 @@ except Exception:  # 没有 winocr 时 OCR 功能禁用，模板匹配仍可用
     _HAS_OCR = False
 
 try:
-    import cv2
     import numpy as np
-    _HAS_CV = True
+    _HAS_NP = True
 except Exception:
-    cv2 = None
     np = None
-    _HAS_CV = False
+    _HAS_NP = False
 
 FULL_SCREEN = (1920, 1040)
 
@@ -175,38 +174,73 @@ def find_texts(img, texts, lang="en", top=8):
 
 
 # ----------------------------------------------------------------------------
-# 模板匹配（OpenCV，找图标按钮）
+# 模板匹配（纯 numpy 实现，找图标按钮；零 OpenCV 依赖 → 包体小、启动快）
 # ----------------------------------------------------------------------------
-def match_template(img, tpl_path, thresh=0.55):
-    """在 img 里找模板小图 tpl_path 的位置。
+def _corr2d(a, b):
+    """a 与模板 b 的二维互相关（FFT），返回与 a 同形状；b 自动零填充。"""
+    fa = np.fft.rfft2(a)
+    fb = np.fft.rfft2(b, s=a.shape)
+    return np.fft.irfft2(fa * np.conj(fb), s=a.shape)
 
-    - 模板带透明通道（RGBA）时用透明区做掩码，只比有效像素（TM_CCORR_NORMED）；
-    - 否则用 TM_CCOEFF_NORMED。
+
+def _boxsum(a, h, w):
+    """a 上所有 h×w 滑动窗口的和（积分图，O(HW)）。"""
+    H, W = a.shape
+    ii = np.zeros((H + 1, W + 1), dtype=np.float64)
+    ii[1:, 1:] = np.cumsum(np.cumsum(a, axis=0), axis=1)
+    return (ii[h:, w:] - ii[h:, :W - w + 1]
+            - ii[:H - h + 1, w:] + ii[:H - h + 1, :W - w + 1])
+
+
+def match_template(img, tpl_path, thresh=0.55):
+    """在 img 里找模板小图 tpl_path 的位置（numpy 版 cv2.matchTemplate）。
+
+    - 模板带透明通道（RGBA/LA）时用透明区做掩码（等价 TM_CCORR_NORMED+mask）；
+    - 否则用 TM_CCOEFF_NORMED（对亮度变化稳健）。
     分数 ≥ thresh 才返回 {bbox, center, score}，否则返回 None。
     """
-    if not _HAS_CV:
-        raise RuntimeError("缺少 opencv-python，请先执行: python -m pip install opencv-python")
-    scene = np.asarray(img.convert("RGB"))[:, :, ::-1].copy()  # RGB → BGR
+    if not _HAS_NP:
+        raise RuntimeError("缺少 numpy，请先执行: python -m pip install numpy")
+    scene = np.asarray(img.convert("L"), dtype=np.float64)
     tpl_img = Image.open(tpl_path)
-    method = cv2.TM_CCOEFF_NORMED
-    mask = None
     if tpl_img.mode in ("RGBA", "LA"):
-        arr = np.asarray(tpl_img)
-        mask = arr[:, :, -1].astype(np.uint8)
-        method = cv2.TM_CCORR_NORMED
-    tpl = cv2.cvtColor(np.asarray(tpl_img.convert("RGB"))[:, :, ::-1], cv2.COLOR_RGB2BGR)
-    if tpl.shape[0] > scene.shape[0] or tpl.shape[1] > scene.shape[1]:
-        return None
-    res = cv2.matchTemplate(scene, tpl, method, mask=mask)
-    _, maxv, _, maxloc = cv2.minMaxLoc(res)
+        tarr = np.asarray(tpl_img)
+        mask = (tarr[:, :, -1] > 0).astype(np.float64)
+        tpl = np.asarray(tpl_img.convert("L"), dtype=np.float64) * mask
+        if tpl.shape[0] > scene.shape[0] or tpl.shape[1] > scene.shape[1]:
+            return None
+        h, w = tpl.shape
+        valid = (slice(0, scene.shape[0] - h + 1), slice(0, scene.shape[1] - w + 1))
+        with np.errstate(all="ignore"):
+            num = _corr2d(scene, tpl)[valid]
+            den = np.sqrt(_corr2d(scene * scene, mask)[valid]
+                          * float((tpl * tpl).sum()) + 1e-12)
+            res = np.nan_to_num(num / den, nan=-1.0, posinf=-1.0, neginf=-1.0)
+    else:
+        tpl = np.asarray(tpl_img.convert("L"), dtype=np.float64)
+        if tpl.shape[0] > scene.shape[0] or tpl.shape[1] > scene.shape[1]:
+            return None
+        h, w = tpl.shape
+        n = float(h * w)
+        t_mean = tpl.mean()
+        td = tpl - t_mean
+        valid = (slice(0, scene.shape[0] - h + 1), slice(0, scene.shape[1] - w + 1))
+        with np.errstate(all="ignore"):
+            num = _corr2d(scene, td)[valid]
+            s1 = _boxsum(scene, h, w)
+            s2 = _boxsum(scene * scene, h, w)
+            den = np.sqrt(np.maximum(s2 - s1 * s1 / n, 0.0)
+                          * float((td * td).sum()) + 1e-12)
+            res = np.nan_to_num(num / den, nan=-1.0, posinf=-1.0, neginf=-1.0)
+    idx = int(np.argmax(res))
+    y, x = divmod(idx, res.shape[1])
+    maxv = float(res[y, x])
     if maxv < thresh:
         return None
-    h, w = tpl.shape[:2]
-    x, y = maxloc
     return {
         "bbox": [float(x), float(y), float(x + w), float(y + h)],
         "center": (float(x + w / 2.0), float(y + h / 2.0)),
-        "score": float(maxv),
+        "score": maxv,
     }
 
 
@@ -316,7 +350,7 @@ def find_dialog(img, title="", region=(300, 80, 2000, 1200), min_w=300, min_h=60
             cx, cy = (x0 + x1) / 2.0, y1 + 50.0
             return {"bbox": h["bbox"], "center": (cx, cy), "px": int((x1 - x0) * (y1 - y0)),
                     "via": "title"}
-    if not _HAS_CV:
+    if not _HAS_NP:
         return None
     arr = np.asarray(img.convert("RGB"), dtype=np.int16)
     h, w, _ = arr.shape
@@ -368,8 +402,8 @@ def find_highlight(img, tol=40, min_px=60, region=(10, 60, 360, 1040)):
     默认 region 只看左栏菜单树本体（x 10~360、y 60 以下），
     避开右侧绘图区彩虹云图里的蓝色。
     """
-    if not _HAS_CV:
-        raise RuntimeError("缺少 numpy/opencv")
+    if not _HAS_NP:
+        raise RuntimeError("缺少 numpy，请先执行: python -m pip install numpy")
     arr = np.asarray(img.convert("RGB"), dtype=np.int16)
     h, w, _ = arr.shape
     off = (0, 0)

@@ -10,7 +10,7 @@
 
 热键（带练中）： F8 下一步 | F7 上一步 | F9 重听/看提示 | F10 隐藏 | F11 语音开关 | F12 退出
 热键（录制中）： F6 在鼠标位置采集一步 | F5 自动定位（OCR 找屏幕文字/高亮条）| F7 撤销上一步 | F12 保存并完成
-依赖：PySide6（已装在项目内 libs 目录） + Pillow（渲染）+ 可选 winocr/opencv（视觉自动定位）
+依赖：PySide6（已装在项目内 libs 目录） + Pillow（渲染）+ 可选 winocr/numpy（视觉自动定位）
 """
 import os
 import sys
@@ -48,7 +48,7 @@ import render as R
 
 try:
     import vision_locate as V
-except Exception:  # 没装 winocr/opencv 时，F5 自动定位与 locate 字段自动指路不可用
+except Exception:  # 没装 winocr/numpy 时，F5 自动定位与 locate 字段自动指路不可用
     V = None
 
 SCRIPTS_DIR = os.path.join(APP_DIR, "scripts")
@@ -1295,7 +1295,7 @@ class Overlay(QWidget):
         if self.rec_form_open or self.finished:
             return
         if V is None:
-            self.set_sub_hud("缺少视觉模块（winocr / opencv 未安装），F5 不可用")
+            self.set_sub_hud("缺少视觉模块（winocr / numpy 未安装），F5 不可用")
             return
         self.rec_form_open = True
         picked = None
