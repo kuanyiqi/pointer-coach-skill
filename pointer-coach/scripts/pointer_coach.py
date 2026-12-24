@@ -9,8 +9,8 @@
         python pointer_coach.py record "剧本名" "软件"（直接开始录制）
 
 热键（带练中）： F8 下一步 | F7 上一步 | F9 重听/看提示 | F10 隐藏 | F11 语音开关 | F12 退出
-热键（录制中）： F6 在鼠标位置采集一步 | F7 撤销上一步 | F12 保存并完成
-依赖：PySide6（已装在项目内 libs 目录） + Pillow（渲染）
+热键（录制中）： F6 在鼠标位置采集一步 | F5 自动定位（OCR 找屏幕文字/高亮条）| F7 撤销上一步 | F12 保存并完成
+依赖：PySide6（已装在项目内 libs 目录） + Pillow（渲染）+ 可选 winocr/opencv（视觉自动定位）
 """
 import os
 import sys
@@ -46,13 +46,18 @@ from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QLine
 
 import render as R
 
+try:
+    import vision_locate as V
+except Exception:  # 没装 winocr/opencv 时，F5 自动定位与 locate 字段自动指路不可用
+    V = None
+
 SCRIPTS_DIR = os.path.join(APP_DIR, "scripts")
 if os.path.basename(APP_DIR).lower() == "scripts":  # 作为 Agent Skill 打包时，剧本就放在同一 scripts 目录
     SCRIPTS_DIR = APP_DIR
 os.makedirs(SCRIPTS_DIR, exist_ok=True)
 PROGRESS_FILE = os.path.join(APP_DIR, "progress.json")
 
-VK = {"F6": 0x75, "F7": 0x76, "F8": 0x77, "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B}
+VK = {"F5": 0x74, "F6": 0x75, "F7": 0x76, "F8": 0x77, "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B}
 user32 = ctypes.windll.user32
 
 
@@ -482,7 +487,7 @@ class StepDialog(QDialog):
         ("command", "命令 / 快捷键（可空，如 S）"),
     ]
 
-    def __init__(self, px, py, n):
+    def __init__(self, px, py, n, pref_title=None):
         super().__init__(None)
         self.setWindowTitle("小鼠标 · 录制第 %d 步" % n)
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -492,7 +497,8 @@ class StepDialog(QDialog):
         lay.setContentsMargins(22, 18, 22, 16)
         lay.setSpacing(4)
 
-        t = QLabel("第 %d 步  ·  目标位置 (%d, %d)" % (n, px, py))
+        t = QLabel("第 %d 步  ·  目标位置 (%d, %d)%s" % (n, px, py,
+                  "  ·  F5 自动定位" if pref_title else ""))
         t.setObjectName("sub")
         lay.addWidget(t)
         lay.addSpacing(4)
@@ -506,7 +512,7 @@ class StepDialog(QDialog):
             lay.addWidget(e)
             lay.addSpacing(4)
             self.edits[key] = e
-        self.edits["title"].setText("步骤 %d" % n)
+        self.edits["title"].setText(pref_title if pref_title else ("步骤 %d" % n))
 
         edits = [self.edits[k] for k, _ in self.FIELDS]
         for i, e in enumerate(edits):
@@ -546,6 +552,77 @@ class StepDialog(QDialog):
 
     def values(self):
         return {k: e.text().strip() for k, e in self.edits.items()}
+
+
+# ----------------------------------------------------------------------------
+# F5 自动定位：OCR 结果挑选框（点选一条 → 用其中心当目标点）
+# ----------------------------------------------------------------------------
+class OcrPickDialog(QDialog):
+    """截屏 OCR 出的文字列表 + 可选的菜单高亮条检测结果，点选一条即定位。"""
+
+    def __init__(self, entries, highlight=None):
+        super().__init__(None)
+        self.setWindowTitle("小鼠标 · 自动定位（F5）")
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setModal(True)
+        self.setFixedWidth(640)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 12)
+        lay.setSpacing(6)
+        t = QLabel("选一条作为这一步的目标点（回车确认，双击也行）。" +
+                   ("高亮条已自动检测到，置顶显示。" if highlight else "") +
+                   "其余按离鼠标远近排序。")
+        t.setObjectName("sub")
+        lay.addWidget(t)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("输入关键词过滤（如 Element）…")
+        lay.addWidget(self.search)
+        self.lst = QListWidget()
+        self.lst.setFixedHeight(330)
+        lay.addWidget(self.lst)
+        self._entries = entries
+        self._highlight = highlight
+        self.search.textChanged.connect(self._filter)
+        self.lst.itemDoubleClicked.connect(lambda *a: self.accept())
+        self._filter("")
+        self.lst.setCurrentRow(0)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        b1 = QPushButton("取消 (Esc)")
+        b1.setAutoDefault(False)
+        b1.clicked.connect(self.reject)
+        b2 = QPushButton("用这条 (Enter)")
+        b2.setObjectName("primary")
+        b2.setAutoDefault(False)
+        b2.clicked.connect(self.accept)
+        row.addWidget(b1)
+        row.addWidget(b2)
+        lay.addLayout(row)
+
+    def _filter(self, kw):
+        self.lst.clear()
+        kw = kw.strip().lower()
+        if self._highlight and (not kw or kw in "高亮 highlight menu"):
+            cx, cy = self._highlight["center"]
+            it = QListWidgetItem("★ 菜单高亮条（自动检测）  (%d, %d)" % (int(cx), int(cy)))
+            it.setData(Qt.UserRole, {"kind": "highlight", "center": self._highlight["center"],
+                                     "text": "高亮菜单项", "bbox": self._highlight["bbox"]})
+            self.lst.addItem(it)
+        for e in self._entries:
+            txt = e["text"]
+            if kw and kw not in txt.lower():
+                continue
+            cx, cy = e["center"]
+            item = QListWidgetItem("%-46s   (%d, %d)" % (txt[:46], int(cx), int(cy)))
+            item.setData(Qt.UserRole, {"kind": "text", "center": e["center"],
+                                       "text": txt, "bbox": e["bbox"]})
+            self.lst.addItem(item)
+        if self.lst.count():
+            self.lst.setCurrentRow(0)
+
+    def picked(self):
+        it = self.lst.currentItem()
+        return it.data(Qt.UserRole) if it else None
 
 
 # ----------------------------------------------------------------------------
@@ -917,6 +994,9 @@ class Overlay(QWidget):
             chips.append("英文 · " + str(step["en"]))
         if step.get("command"):
             chips.append("命令 · " + str(step["command"]))
+        if step.get("locate"):
+            chips.append("自动定位 · " + str(step["locate"].get("menu_path")
+                       or step["locate"].get("text") or step["locate"].get("template") or "视觉"))
         n = len(self.steps)
         return {
             "num": str(self.idx + 1),
@@ -947,10 +1027,66 @@ class Overlay(QWidget):
             txt += "。" + why
         return txt
 
+    def _locate_step(self, step):
+        """步骤写了 locate 且没有坐标时：截屏自动找目标。
+
+        优先检测菜单树蓝色高亮条（ANSYS 式选中项），失败再按
+        query_candidates 逐级回溯菜单路径用 OCR 找文字，并用
+        "离上一步近"的启发在重复命中里挑。返回 (x, y, 提示文字)。
+        """
+        if "x" in step or "rx" in step:
+            return None
+        cached = step.get("_located")
+        if cached:
+            return cached[0], cached[1], cached[2]
+        if V is None:
+            return None
+        loc = step.get("locate") or {}
+        ltype = loc.get("type", "menu")
+        try:
+            img = ImageGrab.grab()
+            target = None
+            notice = ""
+            if ltype == "dialog":
+                title = loc.get("title") or loc.get("text") or ""
+                target = V.find_dialog(img, title=title)
+                notice = "已自动定位到对话框" + ("「%s」" % title if title else "区域")
+            elif ltype == "template":
+                target = V.match_template(img, loc.get("template", ""))
+                notice = "已自动定位到图标模板"
+            else:
+                target = V.find_highlight(img, region=(10, 60, 360, img.height))
+                notice = "已自动定位到菜单高亮项"
+                if target is None:
+                    path = loc.get("menu_path") or loc.get("text") or ""
+                    hits = []
+                    for cand in V.query_candidates(path):
+                        hits += V.find_text(img, cand)
+                    prev = getattr(self, "prev_target", None)
+                    best = V.pick(hits, prev=prev)
+                    if best:
+                        target, notice = best, "已自动定位到「%s」" % str(best["text"])[:20]
+            if target:
+                x, y = int(round(target["center"][0])), int(round(target["center"][1]))
+                step["_located"] = (x, y, notice)
+                return x, y, notice
+        except Exception:
+            traceback.print_exc()
+        step["_located"] = None
+        return None
+
     def show_step(self, step, travel=True, retalk=True):
         if travel:
             self.revealed = False
         tx, ty = resolve_target(step, self.sw, self.sh)
+        notice = None
+        if step.get("locate") and "x" not in step and "rx" not in step:
+            found = self._locate_step(step)
+            if found:
+                tx, ty, notice = found
+            else:
+                notice = "自动定位失败：没找到目标，请把目标软件窗口摆好后按 F9 重试"
+        self.prev_target = (tx, ty)
         self.tx, self.ty = tx, ty
 
         img, cw, ch = R.render_card(self.build_spec(step), raw=True)
@@ -968,7 +1104,7 @@ class Overlay(QWidget):
 
         self.set_hud("第 %d / %d 步   ·   第 %d 遍   ·   %s"
                      % (self.idx + 1, len(self.steps), self.session_no + 1, self.mode_name()))
-        self.set_sub_hud(None)
+        self.set_sub_hud(notice)
 
         if travel:
             self.start_travel((tx, ty))
@@ -1093,15 +1229,33 @@ class Overlay(QWidget):
 
     # ---------------- 录制流程 ----------------
     def _update_rec_hud(self):
-        txt = ("● 录制中：%s    |    鼠标移到目标位置 → 按 F6 采集一步    |    "
+        txt = ("● 录制中：%s    |    F6 在鼠标位置采集一步    |    F5 自动定位（OCR）    |    "
                "F7 撤销    |    F12 保存完成" % self.rec_title)
         self.set_hud(txt, warn=True)
         self.set_sub_hud("已采集 %d 步" % len(self.rec_steps))
 
-    def open_step_form(self):
+    def _locate_text_at(self, px, py):
+        """OCR 光标附近小区域，返回包含光标点的文字行（用于录制自动回填 locate）。"""
+        if V is None:
+            return None
+        try:
+            x0, y0 = max(0, px - 260), max(0, py - 40)
+            img = ImageGrab.grab(bbox=(x0, y0, px + 260, py + 40))
+            for L in V.ocr_lines(img):
+                bx0, by0, bx1, by1 = L["bbox"]
+                if bx0 - x0 <= px <= bx1 - x0 and by0 - y0 <= py <= by1 - y0:
+                    t = str(L["text"]).strip()
+                    if len(t) >= 2:
+                        return t
+        except Exception:
+            pass
+        return None
+
+    def open_step_form(self, px=None, py=None, pref_title=None, locate=None):
         if self.rec_form_open or self.finished:
             return
-        px, py = cursor_pos()
+        if px is None or py is None:
+            px, py = cursor_pos()
         px = max(0, min(self.sw - 1, px))
         py = max(0, min(self.sh - 1, py))
         self.cur = (px, py)
@@ -1110,7 +1264,7 @@ class Overlay(QWidget):
         self.update()
         self.rec_form_open = True
         try:
-            dlg = StepDialog(px, py, len(self.rec_steps) + 1)
+            dlg = StepDialog(px, py, len(self.rec_steps) + 1, pref_title=pref_title)
             ok = dlg.exec()
             data = dlg.values() if ok else None
         except Exception:
@@ -1124,8 +1278,50 @@ class Overlay(QWidget):
         for k in ("action", "why", "en", "command"):
             if data.get(k):
                 step[k] = data[k]
+        # 自动回填 locate：F5 点选的条目直接带过来；F6 手动采集则 OCR 光标处文字，
+        # 存成 {"text": ...} 当后备——以后换分辨率/窗口移动时仍能自动找到目标
+        if locate:
+            step["locate"] = locate
+        else:
+            t = self._locate_text_at(px, py)
+            if t:
+                step["locate"] = {"text": t}
         self.rec_steps.append(step)
         self._update_rec_hud()
+
+    def open_ocr_form(self):
+        """F5：截屏 → OCR 列出屏幕文字（高亮条检测置顶、其余按离鼠标远近排序）
+        → 点选一条自动填坐标，并把该文字写进 locate 字段。"""
+        if self.rec_form_open or self.finished:
+            return
+        if V is None:
+            self.set_sub_hud("缺少视觉模块（winocr / opencv 未安装），F5 不可用")
+            return
+        self.rec_form_open = True
+        picked = None
+        try:
+            img = ImageGrab.grab()
+            highlight = V.find_highlight(img, region=(10, 60, 360, img.height))
+            entries = V.ocr_lines(img)
+            mx, my = cursor_pos()  # 按 F5 时鼠标一般就在目标附近，距离近的排前面
+            entries.sort(key=lambda e: ((e["center"][0] - mx) ** 2 + (e["center"][1] - my) ** 2) ** 0.5)
+            dlg = OcrPickDialog(entries, highlight=highlight)
+            ok = dlg.exec()
+            picked = dlg.picked() if ok else None
+        except Exception:
+            traceback.print_exc()
+            picked = None
+        self.rec_form_open = False
+        if picked is None:
+            return
+        px = int(round(picked["center"][0]))
+        py = int(round(picked["center"][1]))
+        pref = (str(picked.get("text") or "")[:12]) if picked.get("kind") == "text" else None
+        if picked.get("kind") == "highlight":
+            locate = {"type": "menu", "highlight": True}
+        else:
+            locate = {"type": "text", "text": str(picked.get("text") or "")[:60]}
+        self.open_step_form(px, py, pref_title=pref, locate=locate)
 
     def record_undo(self):
         if self.rec_form_open:
@@ -1166,6 +1362,8 @@ class Overlay(QWidget):
                 return
             if name == "F6":
                 self.open_step_form()
+            elif name == "F5":
+                self.open_ocr_form()
             elif name == "F7":
                 self.record_undo()
             elif name == "F10":

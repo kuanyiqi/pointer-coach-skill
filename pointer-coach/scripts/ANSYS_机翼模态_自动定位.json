@@ -1,0 +1,87 @@
+{
+  "title": "ANSYS 机翼模态 · 自动定位演示",
+  "software": "ANSYS Mechanical APDL 2025 R1",
+  "description": "v0.3 演示：8 步不写坐标，带练时截屏自动找菜单高亮条/OCR 定位。开 ANSYS 并保持窗口可见后按 F9 可重试定位。",
+  "steps": [
+    {
+      "title": "定义单元类型",
+      "action": "Element Types 对话框依次 Add：Type 1 = PLANE182、Type 2 = SOLID185",
+      "why": "平面单元建机翼面、实体单元拉伸厚度",
+      "en": "Element Types",
+      "command": "ET,1,PLANE182; ET,2,SOLID185",
+      "locate": {
+        "menu_path": "Main Menu > Preprocessor > Element Type > Add/Edit/Delete"
+      }
+    },
+    {
+      "title": "读入第 1 阶结果",
+      "action": "展开 General Postproc > Read Results，点 First Set",
+      "why": "先读入模态结果才能画振型云图",
+      "en": "Read Results > First Set",
+      "command": "SET,FIRST",
+      "locate": {
+        "menu_path": "Main Menu > General Postproc > Read Results > First Set"
+      }
+    },
+    {
+      "title": "列出 5 阶频率",
+      "action": "命令栏输入 SET,LIST，查看 5 阶模态频率",
+      "why": "确认各阶频率与阶数",
+      "en": "SET, LIST",
+      "command": "SET,LIST",
+      "locate": {
+        "menu_path": "Main Menu > General Postproc > List Results > Results Summary（等价 SET,LIST）"
+      }
+    },
+    {
+      "title": "第 1 阶振型云图",
+      "action": "Plot Results > Nodal Solu > DOF Solution > Displacement vector sum",
+      "why": "FREQ=2.18313 Hz，DMX=25.858",
+      "en": "PLNSOL",
+      "command": "PLNSOL,U,SUM",
+      "locate": {
+        "menu_path": "Main Menu > General Postproc > Plot Results > Contour Plot > Nodal Solu"
+      }
+    },
+    {
+      "title": "第 2 阶振型云图",
+      "action": "菜单同第 1 阶，Next Set 切到第 2 阶",
+      "why": "FREQ=5.7298 Hz",
+      "en": "PLNSOL",
+      "command": "SET,NEXT; PLNSOL,U,SUM",
+      "locate": {
+        "menu_path": "Main Menu > General Postproc > Read Results > Next Set"
+      }
+    },
+    {
+      "title": "第 3 阶振型云图",
+      "action": "Next Set 切到第 3 阶后重绘",
+      "why": "FREQ=12.061 Hz",
+      "en": "PLNSOL",
+      "command": "SET,NEXT; PLNSOL,U,SUM",
+      "locate": {
+        "menu_path": "Main Menu > General Postproc > Read Results > Next Set"
+      }
+    },
+    {
+      "title": "第 4 阶振型云图",
+      "action": "Next Set 切到第 4 阶后重绘",
+      "why": "FREQ=13.777 Hz",
+      "en": "PLNSOL",
+      "command": "SET,NEXT; PLNSOL,U,SUM",
+      "locate": {
+        "menu_path": "Main Menu > General Postproc > Read Results > Next Set"
+      }
+    },
+    {
+      "title": "第 5 阶振型云图",
+      "action": "Next Set 切到第 5 阶后重绘",
+      "why": "FREQ=32.167 Hz，DMX=28.686",
+      "en": "PLNSOL",
+      "command": "SET,NEXT; PLNSOL,U,SUM",
+      "locate": {
+        "menu_path": "Main Menu > General Postproc > Read Results > Next Set"
+      }
+    }
+  ]
+}
