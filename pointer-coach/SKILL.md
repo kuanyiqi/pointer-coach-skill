@@ -18,9 +18,9 @@ description: "小鼠标 PointerCoach：把教学视频字幕、口播稿、步�
 
 1. 先检查依赖：`python -c "import PySide6, PIL"`；缺了就装：
    `python -m pip install PySide6-Essentials pillow -i https://pypi.tuna.tsinghua.edu.cn/simple`
-2. 可选（v0.3 视觉自动定位用）：`python -c "import winocr, cv2"`，缺了就装：
-   `python -m pip install winocr opencv-python -i https://pypi.tuna.tsinghua.edu.cn/simple`
-   （不装也能用，只是录制 F5 自动定位与剧本 `locate` 字段自动指路不可用）
+2. 可选（v0.3 视觉自动定位用）：`python -c "import winocr, numpy"`，缺了就装：
+   `python -m pip install winocr numpy -i https://pypi.tuna.tsinghua.edu.cn/simple`
+   （不装也能用，只是录制 F5 自动定位与剧本 `locate` 字段自动指路不可用；v0.3.1 起模板匹配为纯 numpy 实现，不再需要 opencv）
 3. 程序是**真实桌面 GUI**（全屏透明置顶覆盖层 + Win32 全局热键），必须在有交互桌面的 Windows 上运行；若当前环境没有桌面（云主机等），就产出剧本 JSON 并给出本地启动命令，让用户在自己电脑上跑。
 4. 程序内已设 `QT_ENABLE_HIGHDPI_SCALING=0` 等，不要改动；若 `<SKILL_DIR>/scripts/libs/` 存在会优先加载（可选，不随仓库分发）。
 
